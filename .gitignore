@@ -1,0 +1,38 @@
+
+# Python
+backend/.venv/
+**/__pycache__/
+*.pyc
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Backups
+upgrade_backup_*/
+reroute_speed_backup_*/
+
+
+# Large raw map download and temporary processing files
+datasets/*.osm.pbf
+datasets/pyrosm_temp/
+
+# Runtime cache
+backend/cache/
+
+# Project backups
+upgrade_backup/
+hospital_update_backup_*/
+reroute_speed_backup_*/
+upgrade_backup_*/
+
+# Local backup copies
+backend/datasets/hospitals_before_curated.json
+backend/datasets/hospitals_before_quality_cleanup.json
+backend/datasets/hospitals_previous_backup.json
+frontend/src/App_before_pause_fix.jsx
