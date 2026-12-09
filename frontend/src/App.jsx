@@ -68,6 +68,7 @@ function App() {
   const [origin, setOrigin] = useState(DEFAULT_ORIGIN)
   const [destination, setDestination] = useState({ lat: "12.9634", lon: "77.5746" })
   const [originName, setOriginName] = useState("Majestic Bus Stand")
+  const [originResolvedName, setOriginResolvedName] = useState("Majestic Bus Stand")
   const [destinationName, setDestinationName] = useState("Victoria Hospital")
   const [hospitals, setHospitals] = useState([])
   const [originSuggestions, setOriginSuggestions] = useState([])
@@ -112,7 +113,9 @@ function App() {
     }).catch(err => setError(err.message))
   }, [])
   useEffect(() => {
-    if (coordinates.length > 1 && ["running", "paused", "completed"].includes(journeyStatus)) setVehiclePosition(getPointAlongRoute(coordinates, journeyProgress))
+    if (journeyStatus === "running" && coordinates.length > 1) {
+      setVehiclePosition(getPointAlongRoute(coordinates, journeyProgress))
+    }
   }, [journeyProgress, route, journeyStatus])
   useEffect(() => {
     if (journeyStatus !== "running" || coordinates.length < 2) return
@@ -137,11 +140,34 @@ function App() {
     finally { setSearching("") }
   }
 
+  function clearPlannedRoute() {
+    setRoute(null)
+    setComparison(null)
+    setJourneyStatus("idle")
+    setJourneyProgress(0)
+    setVehiclePosition(null)
+    setCompletedPath([])
+    setJourneyOrigin(null)
+    setJourneyDestination(null)
+    setNeedsReroute(false)
+    setError("")
+    setNotice("Location changed. Calculate a new route.")
+  }
+
   function chooseLocation(kind, place) {
     const coords = { lat: String(place.lat), lon: String(place.lon) }
-    if (kind === "origin") { setOrigin(coords); setOriginName(place.name); setOriginSuggestions([]) }
-    else { setDestination(coords); setDestinationName(place.name); setDestinationSuggestions([]) }
-    setNotice(`${place.name} selected.`)
+    if (kind === "origin") {
+      setOrigin(coords)
+      setOriginName(place.name)
+      setOriginResolvedName(place.name)
+      setOriginSuggestions([])
+    } else {
+      setDestination(coords)
+      setDestinationName(place.name)
+      setDestinationSuggestions([])
+    }
+    clearPlannedRoute()
+    setNotice(`${place.name} selected. Calculate a new route.`)
   }
 
   async function refreshRoute(startPosition = null, fixedEnd = null, useFastRoute = false) {
@@ -152,7 +178,7 @@ function App() {
       : await calculateBestRoute(start, end)
 
     let selected = result.route
-    if (startPosition && selected.coordinates.length && distanceBetween([start.lat, start.lon], selected.coordinates[0]) > 1) {
+    if (startPosition && selected.coordinates.length && distanceBetween([start.lat, start.lon], selected.coordinates[0]) > 0.1) {
       selected = { ...selected, coordinates: [[start.lat, start.lon], ...selected.coordinates] }
     }
 
@@ -160,22 +186,61 @@ function App() {
     if (!useFastRoute) setComparison(result.comparison)
     else setComparison(null)
     setJourneyProgress(0)
-    if (startPosition) setVehiclePosition([start.lat, start.lon])
+    if (useFastRoute && startPosition) setVehiclePosition([start.lat, start.lon])
     else setVehiclePosition(null)
     return selected
   }
 
   async function handleFindRoute(event) {
-    event.preventDefault(); setLoading(true); setError(""); setNotice("")
-    setJourneyStatus("idle"); setJourneyProgress(0); setVehiclePosition(null); setCompletedPath([])
-    const start = { lat: Number(origin.lat), lon: Number(origin.lon) }
-    const end = { lat: Number(destination.lat), lon: Number(destination.lon) }
+    event.preventDefault()
+    setLoading(true)
+    setError("")
+    setNotice("")
+    setRoute(null)
+    setComparison(null)
+    setJourneyStatus("idle")
+    setJourneyProgress(0)
+    setVehiclePosition(null)
+    setCompletedPath([])
+    setJourneyOrigin(null)
+    setJourneyDestination(null)
+
     try {
-      await refreshRoute()
-      setJourneyOrigin(start); setJourneyDestination(end)
+      const query = originName.trim()
+      if (query.length < 3) throw new Error("Enter at least 3 characters for the starting location.")
+
+      let resolvedOrigin = origin
+      if (query.toLowerCase() !== originResolvedName.trim().toLowerCase()) {
+        setSearching("origin")
+        const results = await searchLocations(`${query}, Bengaluru, India`)
+        if (!results.length) throw new Error(`Couldn't find "${query}" in Bengaluru. Try a nearby landmark.`)
+
+        const place = results[0]
+        resolvedOrigin = { lat: String(place.lat), lon: String(place.lon) }
+        setOrigin(resolvedOrigin)
+        setOriginName(place.name)
+        setOriginResolvedName(place.name)
+        setOriginSuggestions([])
+      }
+
+      const start = { lat: Number(resolvedOrigin.lat), lon: Number(resolvedOrigin.lon) }
+      const end = { lat: Number(destination.lat), lon: Number(destination.lon) }
+      if (![start.lat, start.lon, end.lat, end.lon].every(Number.isFinite)) {
+        throw new Error("The selected origin or destination coordinates are invalid. Please select the location again.")
+      }
+
+      await refreshRoute(start, end)
+      setJourneyOrigin(start)
+      setJourneyDestination(end)
       setNotice("Route calculated. Start the journey when ready.")
-    } catch (err) { setError(err.message); setRoute(null); setComparison(null) }
-    finally { setLoading(false) }
+    } catch (err) {
+      setError(err.message || "Route calculation failed. Please try again.")
+      setRoute(null)
+      setComparison(null)
+    } finally {
+      setLoading(false)
+      setSearching("")
+    }
   }
 
   function handleStartJourney() {
@@ -215,7 +280,7 @@ function App() {
   }
 
   async function recalculateFromCurrentPosition() {
-    const current = getPointAlongRoute(coordinates, journeyProgress) || vehiclePosition || (coordinates.length ? coordinates[0] : null)
+    const current = vehiclePosition || getPointAlongRoute(coordinates, journeyProgress) || (coordinates.length ? coordinates[0] : null)
     if (!current || !journeyDestination) return
     const prefix = getRoutePrefix(coordinates, journeyProgress)
     const merged = [...completedPath]
@@ -234,7 +299,7 @@ function App() {
       if (!incidentLocation) throw new Error("Click on the map to choose the incident location first.")
       const [lat, lon] = incidentLocation
       const created = await createIncident({ lat, lon, type: incidentType, severity })
-      setIncidents(await getIncidents())
+      setIncidents(previous => [...previous.filter(item => item.id !== created.id), created])
       if (journeyStatus === "running" && journeyDestination) {
         await recalculateFromCurrentPosition()
         setNotice(`${created.type} added. Remaining route recalculated immediately.`)
@@ -273,14 +338,14 @@ function App() {
             <div className="field-group">
               <h3>Starting Location</h3>
               <label>Search starting place</label>
-              <div className="search-row"><input value={originName} onChange={e => setOriginName(e.target.value)} placeholder="e.g. Majestic Bus Stand" required /><button type="button" onClick={() => runLocationSearch("origin")} disabled={searching === "origin"}>{searching === "origin" ? "Searching..." : "Search"}</button></div>
+              <div className="search-row"><input value={originName} disabled={loading} onChange={e => { setOriginName(e.target.value); setOriginSuggestions([]); clearPlannedRoute() }} placeholder="e.g. Majestic Bus Stand" required /><button type="button" onClick={() => runLocationSearch("origin")} disabled={searching === "origin"}>{searching === "origin" ? "Searching..." : "Search"}</button></div>
               {originSuggestions.length > 0 && <div className="suggestion-list">{originSuggestions.map((place, i) => <button type="button" className="suggestion-item" key={`${place.lat}-${place.lon}-${i}`} onClick={() => chooseLocation("origin", place)}>{place.name}</button>)}</div>}
               <small className="selected-location">Selected: {origin.lat}, {origin.lon}</small>
             </div>
             <div className="field-group">
               <h3>Destination Hospital</h3>
               <label>Select destination hospital (100 Bengaluru entries)</label>
-              <select value={`${destination.lat},${destination.lon}`} onChange={e => { const h = hospitals.find(item => `${item.lat},${item.lon}` === e.target.value); if (h) chooseLocation("destination", { ...h, name: h.name }) }}>
+              <select value={`${destination.lat},${destination.lon}`} disabled={loading} onChange={e => { const h = hospitals.find(item => `${item.lat},${item.lon}` === e.target.value); if (h) chooseLocation("destination", { ...h, name: h.name }) }}>
                 {hospitals.map(h => <option key={h.name} value={`${h.lat},${h.lon}`}>{h.name}</option>)}
               </select>
               <small className="selected-location">Selected: {destination.lat}, {destination.lon}</small>
@@ -291,7 +356,7 @@ function App() {
         {route && <div className="route-results"><h3>Selected Route Results</h3><div className="selected-algorithm">Selected algorithm: <strong>{route.algorithm.toUpperCase()}</strong></div><div className="result-grid"><div><span>Remaining Distance</span><strong>{route.distance_kilometres.toFixed(2)} km</strong></div><div><span>Estimated Time</span><strong>{route.estimated_travel_time_minutes.toFixed(2)} min</strong></div><div><span>Route Nodes</span><strong>{route.number_of_nodes}</strong></div><div><span>Algorithm</span><strong>{route.algorithm.toUpperCase()}</strong></div></div><p className="road-types">Road types: {route.road_classes.join(", ")}</p>{comparison && <div className="comparison-panel"><h4>Algorithm Travel-Time Comparison</h4><p>A*: <strong>{comparison.astar.estimated_travel_time_minutes.toFixed(2)} min</strong></p><p>Dijkstra: <strong>{comparison.dijkstra.estimated_travel_time_minutes.toFixed(2)} min</strong></p></div>}<p className="estimate-note">Estimated using ML-predicted road times and simulated incidents, not live traffic.</p></div>}
       </section>
 
-      <section className="control-panel journey-panel"><h2>Ambulance Journey Controls</h2><div className="journey-buttons">{(journeyStatus === "idle" || journeyStatus === "completed") && <button type="button" onClick={handleStartJourney} disabled={!route}>Start Journey</button>}{journeyStatus === "running" && <button type="button" className="pause-button" onClick={() => { setJourneyStatus("paused"); setNotice("Journey paused at the current map position.") }}>Pause</button>}{journeyStatus === "paused" && <button type="button" onClick={handleResumeJourney} disabled={rerouting || incidentLoading}>{rerouting ? "Rerouting..." : "Resume"}</button>}<button type="button" className="reset-button" onClick={handleResetJourney} disabled={!route}>Reset</button></div><div className="journey-information"><div className="journey-status"><span>Journey status</span><strong>{journeyStatus.toUpperCase()}</strong></div><div className="journey-status"><span>Progress on current route</span><strong>{progress}%</strong></div></div><div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>{vehiclePosition && <p className="current-position">Ambulance position: {vehiclePosition[0].toFixed(5)}, {vehiclePosition[1].toFixed(5)}</p>}<p className="estimate-note">Simulated vehicle movement, not live GPS tracking. Original start and hospital destination stay fixed until reset.</p></section>
+      <section className="control-panel journey-panel"><h2>Ambulance Journey Controls</h2><div className="journey-buttons">{(journeyStatus === "idle" || journeyStatus === "completed") && <button type="button" onClick={handleStartJourney} disabled={!route}>Start Journey</button>}{journeyStatus === "running" && <button type="button" className="pause-button" onClick={() => { const pausedAt = getPointAlongRoute(coordinates, journeyProgress); if (pausedAt) setVehiclePosition(pausedAt); setJourneyStatus("paused"); setNotice("Journey paused at the current map position.") }}>Pause</button>}{journeyStatus === "paused" && <button type="button" onClick={handleResumeJourney} disabled={rerouting || incidentLoading}>{rerouting ? "Rerouting..." : "Resume"}</button>}<button type="button" className="reset-button" onClick={handleResetJourney} disabled={!route}>Reset</button></div><div className="journey-information"><div className="journey-status"><span>Journey status</span><strong>{journeyStatus.toUpperCase()}</strong></div><div className="journey-status"><span>Progress on current route</span><strong>{progress}%</strong></div></div><div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>{vehiclePosition && <p className="current-position">Ambulance position: {vehiclePosition[0].toFixed(5)}, {vehiclePosition[1].toFixed(5)}</p>}<p className="estimate-note">Simulated vehicle movement, not live GPS tracking. Original start and hospital destination stay fixed until reset.</p></section>
 
       <div className="map-layout">
         <section className="map-section"><h2>Live Route and Incident Map</h2><p className="map-instruction">Click anywhere on the map to select the location for a new traffic incident.</p><div className="map-legend"><span><i className="legend-dot ambulance-dot"></i> Ambulance</span><span><i className="legend-dot route-dot"></i> Remaining route</span><span><i className="legend-dot completed-dot"></i> Completed route</span><span><i className="legend-dot congestion-dot"></i> Congestion</span><span><i className="legend-dot accident-dot"></i> Accident</span><span><i className="legend-dot blockage-dot"></i> Road blockage</span></div>

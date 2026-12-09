@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 import time
 import json
 import networkx as nx
@@ -211,5 +211,8 @@ def delete_incident(incident_id):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    print("Preparing road network and ML traffic model before API startup...")
+    get_graph()
+    print("Backend startup preparation complete.")
+    app.run(host="127.0.0.1", port=5000, debug=True, use_reloader=False)
 
