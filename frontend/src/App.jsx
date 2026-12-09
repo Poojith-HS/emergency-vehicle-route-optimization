@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+﻿import { useEffect, useMemo, useRef, useState } from "react"
 import L from "leaflet"
 import { MapContainer, TileLayer, Polyline, CircleMarker, Marker, Popup, useMap, useMapEvents } from "react-leaflet"
 import "leaflet/dist/leaflet.css"
@@ -64,6 +64,28 @@ function getRoutePrefix(points, progress) {
   return prefix
 }
 
+function getPathDistanceKm(points) {
+  if (!points || points.length < 2) return 0
+
+  let metres = 0
+
+  for (let i = 1; i < points.length; i++) {
+    metres += distanceBetween(points[i - 1], points[i])
+  }
+
+  return metres / 1000
+}
+
+function formatElapsedTime(totalSeconds) {
+  const seconds = Math.max(0, Math.floor(totalSeconds || 0))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const remainingSeconds = seconds % 60
+
+  return [hours, minutes, remainingSeconds]
+    .map(value => String(value).padStart(2, "0"))
+    .join(":")
+}
 function App() {
   const [origin, setOrigin] = useState(DEFAULT_ORIGIN)
   const [destination, setDestination] = useState({ lat: "12.9634", lon: "77.5746" })
@@ -74,6 +96,7 @@ function App() {
   const [originSuggestions, setOriginSuggestions] = useState([])
   const [destinationSuggestions, setDestinationSuggestions] = useState([])
   const [route, setRoute] = useState(null)
+  const [originalRoute, setOriginalRoute] = useState(null)
   const [comparison, setComparison] = useState(null)
   const [incidents, setIncidents] = useState([])
   const [incidentLocation, setIncidentLocation] = useState(null)
@@ -95,6 +118,9 @@ function App() {
   const [journeyOrigin, setJourneyOrigin] = useState(null)
   const [journeyDestination, setJourneyDestination] = useState(null)
   const [completedPath, setCompletedPath] = useState([])
+  const [journeyElapsedSeconds, setJourneyElapsedSeconds] = useState(0)
+  const journeyStartedAtRef = useRef(null)
+  const accumulatedJourneyMsRef = useRef(0)
 
   const coordinates = route?.coordinates || []
   const completedCoordinates = useMemo(() => {
@@ -124,12 +150,31 @@ function App() {
     if (journeyStatus !== "running" || coordinates.length < 2) return
     const timer = setInterval(() => setJourneyProgress(previous => {
       const next = previous + 1 / 500
-      if (next >= 1) { setJourneyStatus("completed"); return 1 }
+      if (next >= 1) {
+        const elapsed = accumulatedJourneyMsRef.current + (journeyStartedAtRef.current === null ? 0 : Date.now() - journeyStartedAtRef.current)
+        accumulatedJourneyMsRef.current = elapsed
+        journeyStartedAtRef.current = null
+        setJourneyElapsedSeconds(elapsed / 1000)
+        setJourneyStatus("completed")
+        return 1
+      }
       return next
     }), 100)
     return () => clearInterval(timer)
   }, [journeyStatus, route])
 
+  useEffect(() => {
+    if (journeyStatus !== "running" || journeyStartedAtRef.current === null) return
+
+    const timer = setInterval(() => {
+      const elapsed = accumulatedJourneyMsRef.current +
+        (Date.now() - journeyStartedAtRef.current)
+
+      setJourneyElapsedSeconds(elapsed / 1000)
+    }, 250)
+
+    return () => clearInterval(timer)
+  }, [journeyStatus])
   async function runLocationSearch(kind) {
     const query = kind === "origin" ? originName.trim() : destinationName.trim()
     if (query.length < 3) { setError("Enter at least 3 characters to search."); return }
@@ -232,7 +277,8 @@ function App() {
         throw new Error("The selected origin or destination coordinates are invalid. Please select the location again.")
       }
 
-      await refreshRoute(start, end)
+      const initialRoute = await refreshRoute(start, end)
+      setOriginalRoute(initialRoute)
       setJourneyOrigin(start)
       setJourneyDestination(end)
       setNotice("Route calculated. Start the journey when ready.")
@@ -248,6 +294,9 @@ function App() {
 
   function handleStartJourney() {
     if (!route || coordinates.length < 2) { setError("Calculate a route before starting the journey."); return }
+    accumulatedJourneyMsRef.current = 0
+    journeyStartedAtRef.current = Date.now()
+    setJourneyElapsedSeconds(0)
     setError(""); setJourneyProgress(0); setVehiclePosition(coordinates[0]); setCompletedPath([])
     setJourneyOrigin({ ...origin }); setJourneyDestination({ ...destination }); setJourneyStatus("running")
     setNotice("Ambulance journey started. Start and hospital destination are now fixed until reset.")
@@ -345,6 +394,11 @@ function App() {
   }
 
   const progress = Math.round(journeyProgress * 100)
+  const travelledDistanceKm = getPathDistanceKm(completedCoordinates)
+  const remainingDistanceKm = route ? Math.max(0, route.distance_kilometres * (1 - journeyProgress)) : 0
+  const totalJourneyDistanceKm = travelledDistanceKm + remainingDistanceKm
+  const remainingEstimateMinutes = route ? Math.max(0, route.estimated_travel_time_minutes * (1 - journeyProgress)) : 0
+  const updatedTotalEstimateMinutes = journeyElapsedSeconds / 60 + remainingEstimateMinutes
   const mapBounds = coordinates.length > 1 ? coordinates : [[12.9716, 77.5946]]
 
   return (
@@ -388,13 +442,19 @@ function App() {
 
 <div className="map-layout">
         <section className="map-section"><h2>Live Route and Incident Map</h2><p className="map-instruction">Use Pick Source Location to set the start. Use Pick incident location to place an incident.</p><div className="map-legend"><span><i className="legend-dot ambulance-dot"></i> Ambulance</span><span><i className="legend-dot route-dot"></i> Remaining route</span><span><i className="legend-dot completed-dot"></i> Completed route</span><span><i className="legend-dot congestion-dot"></i> Congestion</span><span><i className="legend-dot accident-dot"></i> Accident</span><span><i className="legend-dot blockage-dot"></i> Road blockage</span></div>
-          <MapContainer center={[12.9716, 77.5946]} zoom={12} scrollWheelZoom className="route-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><MapClickHandler onPick={handleMapPick} />{coordinates.length > 1 && <><MapUpdater coordinates={mapBounds} /><Polyline positions={coordinates} pathOptions={{ color: "#0877dc", weight: 6 }} /></>}{completedCoordinates.length > 1 && <Polyline positions={completedCoordinates} pathOptions={{ color: "#16a34a", weight: 6, opacity: 0.9 }} />}{origin && <CircleMarker center={[Number(origin.lat), Number(origin.lon)]} radius={10} pathOptions={{ color: "#075fba", fillColor: "#38bdf8", fillOpacity: 1, weight: 3 }}><Popup>Selected starting point</Popup></CircleMarker>}{journeyOrigin && <CircleMarker center={[Number(journeyOrigin.lat), Number(journeyOrigin.lon)]} radius={8} pathOptions={{ color: "green", fillOpacity: 1 }}><Popup>Original starting point</Popup></CircleMarker>}{journeyDestination && <CircleMarker center={[Number(journeyDestination.lat), Number(journeyDestination.lon)]} radius={8} pathOptions={{ color: "red", fillOpacity: 1 }}><Popup>Fixed hospital destination</Popup></CircleMarker>}{vehiclePosition && journeyStatus !== "idle" && <Marker position={vehiclePosition} icon={ambulanceIcon} zIndexOffset={1000}><Popup><strong>Ambulance</strong><br />Status: {journeyStatus}<br />Progress on current route: {progress}%</Popup></Marker>}{incidentLocation && <CircleMarker center={incidentLocation} radius={10} pathOptions={{ color: "#7c3aed", fillColor: "#a78bfa", fillOpacity: 0.9 }}><Popup>Selected incident location</Popup></CircleMarker>}{incidents.map(incident => <CircleMarker key={incident.id} center={[incident.latitude, incident.longitude]} radius={9} pathOptions={{ color: incident.type === "congestion" ? "orange" : incident.type === "accident" ? "red" : "#222", fillOpacity: 0.85 }}><Popup><strong>{incident.type.toUpperCase()}</strong><br />Severity: {incident.severity}</Popup></CircleMarker>)}</MapContainer>
+          <MapContainer center={[12.9716, 77.5946]} zoom={12} scrollWheelZoom className="route-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><MapClickHandler onPick={handleMapPick} />{originalRoute?.coordinates?.length > 1 && <Polyline positions={originalRoute.coordinates} pathOptions={{ color: "#64748b", weight: 4, opacity: 0.45, dashArray: "8 10" }} />}
+          {coordinates.length > 1 && <><MapUpdater coordinates={mapBounds} /><Polyline positions={coordinates} pathOptions={{ color: "#0877dc", weight: 6 }} /></>}{completedCoordinates.length > 1 && <Polyline positions={completedCoordinates} pathOptions={{ color: "#16a34a", weight: 6, opacity: 0.9 }} />}{origin && <CircleMarker center={[Number(origin.lat), Number(origin.lon)]} radius={10} pathOptions={{ color: "#075fba", fillColor: "#38bdf8", fillOpacity: 1, weight: 3 }}><Popup>Selected starting point</Popup></CircleMarker>}{journeyOrigin && <CircleMarker center={[Number(journeyOrigin.lat), Number(journeyOrigin.lon)]} radius={8} pathOptions={{ color: "green", fillOpacity: 1 }}><Popup>Original starting point</Popup></CircleMarker>}{journeyDestination && <CircleMarker center={[Number(journeyDestination.lat), Number(journeyDestination.lon)]} radius={8} pathOptions={{ color: "red", fillOpacity: 1 }}><Popup>Fixed hospital destination</Popup></CircleMarker>}{vehiclePosition && journeyStatus !== "idle" && <Marker position={vehiclePosition} icon={ambulanceIcon} zIndexOffset={1000}><Popup><strong>Ambulance</strong><br />Status: {journeyStatus}<br />Progress on current route: {progress}%</Popup></Marker>}{incidentLocation && <CircleMarker center={incidentLocation} radius={10} pathOptions={{ color: "#7c3aed", fillColor: "#a78bfa", fillOpacity: 0.9 }}><Popup>Selected incident location</Popup></CircleMarker>}{incidents.map(incident => <CircleMarker key={incident.id} center={[incident.latitude, incident.longitude]} radius={9} pathOptions={{ color: incident.type === "congestion" ? "orange" : incident.type === "accident" ? "red" : "#222", fillOpacity: 0.85 }}><Popup><strong>{incident.type.toUpperCase()}</strong><br />Severity: {incident.severity}</Popup></CircleMarker>)}</MapContainer>
         </section>
 
         
       </div>
 
-      <section className="control-panel journey-panel"><h2>Ambulance Journey Controls</h2><div className="journey-buttons">{(journeyStatus === "idle" || journeyStatus === "completed") && <button type="button" onClick={handleStartJourney} disabled={!route}>Start Journey</button>}{journeyStatus === "running" && <button type="button" className="pause-button" onClick={() => { const pausedAt = getPointAlongRoute(coordinates, journeyProgress); if (pausedAt) setVehiclePosition(pausedAt); setJourneyStatus("paused"); setNotice("Journey paused at the current map position.") }}>Pause</button>}{journeyStatus === "paused" && <button type="button" onClick={handleResumeJourney} disabled={rerouting || incidentLoading}>{rerouting ? "Rerouting..." : "Resume"}</button>}<button type="button" className="reset-button" onClick={handleResetJourney} disabled={!route}>Reset</button></div><div className="journey-information"><div className="journey-status"><span>Journey status</span><strong>{journeyStatus.toUpperCase()}</strong></div><div className="journey-status"><span>Progress on current route</span><strong>{progress}%</strong></div></div><div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>{vehiclePosition && <p className="current-position">Ambulance position: {vehiclePosition[0].toFixed(5)}, {vehiclePosition[1].toFixed(5)}</p>}<p className="estimate-note">Simulated vehicle movement, not live GPS tracking. Original start and hospital destination stay fixed until reset.</p></section>
+      <section className="control-panel journey-panel"><h2>Ambulance Journey Controls</h2><div className="journey-buttons">{(journeyStatus === "idle" || journeyStatus === "completed") && <button type="button" onClick={handleStartJourney} disabled={!route}>Start Journey</button>}{journeyStatus === "running" && <button type="button" className="pause-button" onClick={() => { const pausedAt = getPointAlongRoute(coordinates, journeyProgress); if (pausedAt) setVehiclePosition(pausedAt);
+const elapsed = accumulatedJourneyMsRef.current + (journeyStartedAtRef.current === null ? 0 : Date.now() - journeyStartedAtRef.current);
+accumulatedJourneyMsRef.current = elapsed;
+journeyStartedAtRef.current = null;
+setJourneyElapsedSeconds(elapsed / 1000);
+setJourneyStatus("paused"); setNotice("Journey paused at the current map position.") }}>Pause</button>}{journeyStatus === "paused" && <button type="button" onClick={handleResumeJourney} disabled={rerouting || incidentLoading}>{rerouting ? "Rerouting..." : "Resume"}</button>}<button type="button" className="reset-button" onClick={handleResetJourney} disabled={!route}>Reset</button></div><div className="journey-information"><div className="journey-status"><span>Journey status</span><strong>{journeyStatus.toUpperCase()}</strong></div><div className="journey-status"><span>Progress on current route</span><strong>{progress}%</strong></div></div><div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>{vehiclePosition && <p className="current-position">Ambulance position: {vehiclePosition[0].toFixed(5)}, {vehiclePosition[1].toFixed(5)}</p>}<p className="estimate-note">Simulated vehicle movement, not live GPS tracking. Original start and hospital destination stay fixed until reset.</p></section>
 
 <aside className="control-panel incident-panel">
   <h2>Incident Controls</h2>
@@ -459,13 +519,20 @@ function App() {
     </section>
   </div>
 </aside>
-      {route && <div className="route-results"><h3>Selected Route Results</h3><div className="selected-algorithm">Selected algorithm: <strong>{route.algorithm.toUpperCase()}</strong></div><div className="result-grid"><div><span>Remaining Distance</span><strong>{route.distance_kilometres.toFixed(2)} km</strong></div><div><span>Estimated Time</span><strong>{route.estimated_travel_time_minutes.toFixed(2)} min</strong></div><div><span>Route Nodes</span><strong>{route.number_of_nodes}</strong></div><div><span>Algorithm</span><strong>{route.algorithm.toUpperCase()}</strong></div></div><p className="road-types">Road types: {route.road_classes.join(", ")}</p>{comparison && <div className="comparison-panel"><h4>Algorithm Travel-Time Comparison</h4><p>A*: <strong>{comparison.astar.estimated_travel_time_minutes.toFixed(2)} min</strong></p><p>Dijkstra: <strong>{comparison.dijkstra.estimated_travel_time_minutes.toFixed(2)} min</strong></p></div>}<p className="estimate-note">Estimated using ML-predicted road times and simulated incidents, not live traffic.</p></div>}
+      {route && <div className="route-results"><h3>Selected Route Results</h3><div className="selected-algorithm">Selected algorithm: <strong>{route.algorithm.toUpperCase()}</strong></div><div className="result-grid"><div><span>Remaining Distance</span><strong>{route.distance_kilometres.toFixed(2)} km</strong></div><div><span>Estimated Time</span><strong>{route.estimated_travel_time_minutes.toFixed(2)} min</strong></div><div><span>Route Nodes</span><strong>{route.number_of_nodes}</strong></div><div><span>Algorithm</span><strong>{route.algorithm.toUpperCase()}</strong></div></div><p className="road-types">Road types: {route.road_classes.join(", ")}</p>{comparison && <div className="comparison-panel"><h4>Algorithm Travel-Time Comparison</h4><p>A*: <strong>{comparison.astar.estimated_travel_time_minutes.toFixed(2)} min</strong></p><p>Dijkstra: <strong>{comparison.dijkstra.estimated_travel_time_minutes.toFixed(2)} min</strong></p></div>}<div className="journey-comparison"><h4>Journey Time &amp; Distance Comparison</h4><div className="journey-comparison-grid"><div><span>Original route distance</span><strong>{originalRoute ? `${originalRoute.distance_kilometres.toFixed(2)} km` : "—"}</strong></div><div><span>Original estimated time</span><strong>{originalRoute ? `${originalRoute.estimated_travel_time_minutes.toFixed(1)} min` : "—"}</strong></div><div><span>Actual elapsed time</span><strong>{formatElapsedTime(journeyElapsedSeconds)}</strong></div><div><span>Travelled distance</span><strong>{travelledDistanceKm.toFixed(2)} km</strong></div><div><span>Remaining distance</span><strong>{remainingDistanceKm.toFixed(2)} km</strong></div><div><span>Total journey distance</span><strong>{totalJourneyDistanceKm.toFixed(2)} km</strong></div><div><span>Remaining ETA</span><strong>{remainingEstimateMinutes.toFixed(1)} min</strong></div><div><span>Updated total estimate</span><strong>{updatedTotalEstimateMinutes.toFixed(1)} min</strong></div></div><p className="estimate-note">Total distance combines travelled distance and the remaining active route. ETA uses the current route estimate and measured elapsed time.</p></div><p className="estimate-note">Estimated using ML-predicted road times and simulated incidents, not live traffic.</p></div>}
       <footer><p>Academic prototype | OpenStreetMap road data | ML estimates | Simulated traffic</p></footer>
     </main>
   )
 }
 
 export default App
+
+
+
+
+
+
+
 
 
 
