@@ -77,6 +77,9 @@ function App() {
   const [comparison, setComparison] = useState(null)
   const [incidents, setIncidents] = useState([])
   const [incidentLocation, setIncidentLocation] = useState(null)
+  const [pickingIncident, setPickingIncident] = useState(false)
+  const [pickingOrigin, setPickingOrigin] = useState(false)
+  const [sourceLocationLocked, setSourceLocationLocked] = useState(false)
   const [incidentType, setIncidentType] = useState("congestion")
   const [severity, setSeverity] = useState("medium")
   const [loading, setLoading] = useState(false)
@@ -191,6 +194,22 @@ function App() {
     return selected
   }
 
+  function handleMapPick(point) {
+    if (pickingIncident) {
+      setIncidentLocation(point)
+      setNotice(`Incident location selected: ${point[0].toFixed(5)}, ${point[1].toFixed(5)}. You can click again to adjust it.`)
+      return
+    }
+
+    if (pickingOrigin) {
+      chooseLocation("origin", {
+        lat: point[0],
+        lon: point[1],
+        name: "Map selected starting location"
+      })
+      setNotice(`Starting point selected: ${point[0].toFixed(5)}, ${point[1].toFixed(5)}`)
+    }
+  }
   async function handleFindRoute(event) {
     event.preventDefault()
     setLoading(true)
@@ -206,23 +225,7 @@ function App() {
     setJourneyDestination(null)
 
     try {
-      const query = originName.trim()
-      if (query.length < 3) throw new Error("Enter at least 3 characters for the starting location.")
-
-      let resolvedOrigin = origin
-      if (query.toLowerCase() !== originResolvedName.trim().toLowerCase()) {
-        setSearching("origin")
-        const results = await searchLocations(`${query}, Bengaluru, India`)
-        if (!results.length) throw new Error(`Couldn't find "${query}" in Bengaluru. Try a nearby landmark.`)
-
-        const place = results[0]
-        resolvedOrigin = { lat: String(place.lat), lon: String(place.lon) }
-        setOrigin(resolvedOrigin)
-        setOriginName(place.name)
-        setOriginResolvedName(place.name)
-        setOriginSuggestions([])
-      }
-
+      const resolvedOrigin = origin
       const start = { lat: Number(resolvedOrigin.lat), lon: Number(resolvedOrigin.lon) }
       const end = { lat: Number(destination.lat), lon: Number(destination.lon) }
       if (![start.lat, start.lon, end.lat, end.lon].every(Number.isFinite)) {
@@ -294,12 +297,25 @@ function App() {
   }
 
   async function handleAddIncident(event) {
-    event.preventDefault(); setIncidentLoading(true); setError(""); setNotice("")
+    event.preventDefault()
+    setIncidentLoading(true)
+    setError("")
+    setNotice("")
+
     try {
-      if (!incidentLocation) throw new Error("Click on the map to choose the incident location first.")
+      if (!incidentLocation) throw new Error("Click the map to choose the incident location first.")
+
       const [lat, lon] = incidentLocation
       const created = await createIncident({ lat, lon, type: incidentType, severity })
+
       setIncidents(previous => [...previous.filter(item => item.id !== created.id), created])
+
+      // Incident is now saved; reset the draft report.
+      setIncidentLocation(null)
+      setPickingIncident(false)
+      setIncidentType("congestion")
+      setSeverity("medium")
+
       if (journeyStatus === "running" && journeyDestination) {
         await recalculateFromCurrentPosition()
         setNotice(`${created.type} added. Remaining route recalculated immediately.`)
@@ -309,11 +325,15 @@ function App() {
       } else if (route && journeyStatus === "idle") {
         await refreshRoute()
         setNotice(`${created.type} added. Route recalculated.`)
-      } else setNotice(`${created.type} (${created.severity}) added at the selected map location.`)
-    } catch (err) { setError(err.message) }
-    finally { setIncidentLoading(false) }
+      } else {
+        setNotice(`${created.type} (${created.severity}) added at the selected map location.`)
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setIncidentLoading(false)
+    }
   }
-
   async function handleRemoveIncident(id) {
     setError(""); setNotice("")
     try {
@@ -331,43 +351,127 @@ function App() {
     <main className="dashboard">
       <header className="dashboard-header"><div><h1>Emergency Route Optimization</h1><p>AI-Based Ambulance Navigation System</p></div><span className="system-status">Routing API Ready</span></header>
 
-      <section className="control-panel">
-        <h2>Plan Emergency Route</h2>
-        <form onSubmit={handleFindRoute}>
-          <div className="location-fields">
-            <div className="field-group">
-              <h3>Starting Location</h3>
-              <label>Search starting place</label>
-              <div className="search-row"><input value={originName} disabled={loading} onChange={e => { setOriginName(e.target.value); setOriginSuggestions([]); clearPlannedRoute() }} placeholder="e.g. Majestic Bus Stand" required /><button type="button" onClick={() => runLocationSearch("origin")} disabled={searching === "origin"}>{searching === "origin" ? "Searching..." : "Search"}</button></div>
-              {originSuggestions.length > 0 && <div className="suggestion-list">{originSuggestions.map((place, i) => <button type="button" className="suggestion-item" key={`${place.lat}-${place.lon}-${i}`} onClick={() => chooseLocation("origin", place)}>{place.name}</button>)}</div>}
-              <small className="selected-location">Selected: {origin.lat}, {origin.lon}</small>
+      
+
+      <section className="control-panel location-panel">
+          <h2>Route Planning</h2>
+          <form onSubmit={handleFindRoute}>
+            <div className="location-fields">
+              <div className="field-group">
+                <h3>Starting Location</h3>
+                <button type="button" onClick={() => {
+  if (pickingOrigin) {
+    setPickingOrigin(false)
+    setSourceLocationLocked(true)
+    setNotice("Starting location locked. Use Change Source Location to edit it.")
+  } else {
+    setSourceLocationLocked(false)
+    setPickingOrigin(true)
+    setPickingIncident(false)
+    setNotice("Click the map to choose the starting location.")
+  }
+}}>{pickingOrigin ? "Done" : sourceLocationLocked ? "Change Source Location" : "Pick Source Location"}</button><p className="map-instruction">{pickingOrigin ? "Click the map to update the starting point, then click Done to lock it." : sourceLocationLocked ? "Starting location is locked." : "Choose Pick Source Location, then click the map."}</p>
+                <small className="selected-location">Selected: {Number(origin.lat).toFixed(5)}, {Number(origin.lon).toFixed(5)}</small>
+              </div>
+              <div className="field-group">
+                <h3>Destination Hospital</h3>
+                <label>Select destination hospital</label>
+                <select value={`${destination.lat},${destination.lon}`} disabled={loading} onChange={e => { const h = hospitals.find(item => `${item.lat},${item.lon}` === e.target.value); if (h) chooseLocation("destination", { ...h, name: h.name }) }}>
+                  {hospitals.map(h => <option key={h.name} value={`${h.lat},${h.lon}`}>{h.name}</option>)}
+                </select>
+                <small className="selected-location">Selected: {destination.lat}, {destination.lon}</small>
+              </div>
             </div>
-            <div className="field-group">
-              <h3>Destination Hospital</h3>
-              <label>Select destination hospital (100 Bengaluru entries)</label>
-              <select value={`${destination.lat},${destination.lon}`} disabled={loading} onChange={e => { const h = hospitals.find(item => `${item.lat},${item.lon}` === e.target.value); if (h) chooseLocation("destination", { ...h, name: h.name }) }}>
-                {hospitals.map(h => <option key={h.name} value={`${h.lat},${h.lon}`}>{h.name}</option>)}
-              </select>
-              <small className="selected-location">Selected: {destination.lat}, {destination.lon}</small>
-            </div>
-          </div>
-          <button type="submit" disabled={loading}>{loading ? "Comparing Routes..." : "Find Best Emergency Route"}</button>
-        </form>
-        {route && <div className="route-results"><h3>Selected Route Results</h3><div className="selected-algorithm">Selected algorithm: <strong>{route.algorithm.toUpperCase()}</strong></div><div className="result-grid"><div><span>Remaining Distance</span><strong>{route.distance_kilometres.toFixed(2)} km</strong></div><div><span>Estimated Time</span><strong>{route.estimated_travel_time_minutes.toFixed(2)} min</strong></div><div><span>Route Nodes</span><strong>{route.number_of_nodes}</strong></div><div><span>Algorithm</span><strong>{route.algorithm.toUpperCase()}</strong></div></div><p className="road-types">Road types: {route.road_classes.join(", ")}</p>{comparison && <div className="comparison-panel"><h4>Algorithm Travel-Time Comparison</h4><p>A*: <strong>{comparison.astar.estimated_travel_time_minutes.toFixed(2)} min</strong></p><p>Dijkstra: <strong>{comparison.dijkstra.estimated_travel_time_minutes.toFixed(2)} min</strong></p></div>}<p className="estimate-note">Estimated using ML-predicted road times and simulated incidents, not live traffic.</p></div>}
-      </section>
+            <button type="submit" disabled={loading}>{loading ? "Comparing Routes..." : "Find Best Emergency Route"}</button>
+          </form>
+        </section>
+
+<div className="map-layout">
+        <section className="map-section"><h2>Live Route and Incident Map</h2><p className="map-instruction">Use Pick Source Location to set the start. Use Pick incident location to place an incident.</p><div className="map-legend"><span><i className="legend-dot ambulance-dot"></i> Ambulance</span><span><i className="legend-dot route-dot"></i> Remaining route</span><span><i className="legend-dot completed-dot"></i> Completed route</span><span><i className="legend-dot congestion-dot"></i> Congestion</span><span><i className="legend-dot accident-dot"></i> Accident</span><span><i className="legend-dot blockage-dot"></i> Road blockage</span></div>
+          <MapContainer center={[12.9716, 77.5946]} zoom={12} scrollWheelZoom className="route-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><MapClickHandler onPick={handleMapPick} />{coordinates.length > 1 && <><MapUpdater coordinates={mapBounds} /><Polyline positions={coordinates} pathOptions={{ color: "#0877dc", weight: 6 }} /></>}{completedCoordinates.length > 1 && <Polyline positions={completedCoordinates} pathOptions={{ color: "#16a34a", weight: 6, opacity: 0.9 }} />}{origin && <CircleMarker center={[Number(origin.lat), Number(origin.lon)]} radius={10} pathOptions={{ color: "#075fba", fillColor: "#38bdf8", fillOpacity: 1, weight: 3 }}><Popup>Selected starting point</Popup></CircleMarker>}{journeyOrigin && <CircleMarker center={[Number(journeyOrigin.lat), Number(journeyOrigin.lon)]} radius={8} pathOptions={{ color: "green", fillOpacity: 1 }}><Popup>Original starting point</Popup></CircleMarker>}{journeyDestination && <CircleMarker center={[Number(journeyDestination.lat), Number(journeyDestination.lon)]} radius={8} pathOptions={{ color: "red", fillOpacity: 1 }}><Popup>Fixed hospital destination</Popup></CircleMarker>}{vehiclePosition && journeyStatus !== "idle" && <Marker position={vehiclePosition} icon={ambulanceIcon} zIndexOffset={1000}><Popup><strong>Ambulance</strong><br />Status: {journeyStatus}<br />Progress on current route: {progress}%</Popup></Marker>}{incidentLocation && <CircleMarker center={incidentLocation} radius={10} pathOptions={{ color: "#7c3aed", fillColor: "#a78bfa", fillOpacity: 0.9 }}><Popup>Selected incident location</Popup></CircleMarker>}{incidents.map(incident => <CircleMarker key={incident.id} center={[incident.latitude, incident.longitude]} radius={9} pathOptions={{ color: incident.type === "congestion" ? "orange" : incident.type === "accident" ? "red" : "#222", fillOpacity: 0.85 }}><Popup><strong>{incident.type.toUpperCase()}</strong><br />Severity: {incident.severity}</Popup></CircleMarker>)}</MapContainer>
+        </section>
+
+        
+      </div>
 
       <section className="control-panel journey-panel"><h2>Ambulance Journey Controls</h2><div className="journey-buttons">{(journeyStatus === "idle" || journeyStatus === "completed") && <button type="button" onClick={handleStartJourney} disabled={!route}>Start Journey</button>}{journeyStatus === "running" && <button type="button" className="pause-button" onClick={() => { const pausedAt = getPointAlongRoute(coordinates, journeyProgress); if (pausedAt) setVehiclePosition(pausedAt); setJourneyStatus("paused"); setNotice("Journey paused at the current map position.") }}>Pause</button>}{journeyStatus === "paused" && <button type="button" onClick={handleResumeJourney} disabled={rerouting || incidentLoading}>{rerouting ? "Rerouting..." : "Resume"}</button>}<button type="button" className="reset-button" onClick={handleResetJourney} disabled={!route}>Reset</button></div><div className="journey-information"><div className="journey-status"><span>Journey status</span><strong>{journeyStatus.toUpperCase()}</strong></div><div className="journey-status"><span>Progress on current route</span><strong>{progress}%</strong></div></div><div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>{vehiclePosition && <p className="current-position">Ambulance position: {vehiclePosition[0].toFixed(5)}, {vehiclePosition[1].toFixed(5)}</p>}<p className="estimate-note">Simulated vehicle movement, not live GPS tracking. Original start and hospital destination stay fixed until reset.</p></section>
 
-      <div className="map-layout">
-        <section className="map-section"><h2>Live Route and Incident Map</h2><p className="map-instruction">Click anywhere on the map to select the location for a new traffic incident.</p><div className="map-legend"><span><i className="legend-dot ambulance-dot"></i> Ambulance</span><span><i className="legend-dot route-dot"></i> Remaining route</span><span><i className="legend-dot completed-dot"></i> Completed route</span><span><i className="legend-dot congestion-dot"></i> Congestion</span><span><i className="legend-dot accident-dot"></i> Accident</span><span><i className="legend-dot blockage-dot"></i> Road blockage</span></div>
-          <MapContainer center={[12.9716, 77.5946]} zoom={12} scrollWheelZoom className="route-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><MapClickHandler onPick={point => { setIncidentLocation(point); setNotice(`Incident location selected: ${point[0].toFixed(5)}, ${point[1].toFixed(5)}`) }} />{coordinates.length > 1 && <><MapUpdater coordinates={mapBounds} /><Polyline positions={coordinates} pathOptions={{ color: "#0877dc", weight: 6 }} /></>}{completedCoordinates.length > 1 && <Polyline positions={completedCoordinates} pathOptions={{ color: "#16a34a", weight: 6, opacity: 0.9 }} />}{journeyOrigin && <CircleMarker center={[Number(journeyOrigin.lat), Number(journeyOrigin.lon)]} radius={8} pathOptions={{ color: "green", fillOpacity: 1 }}><Popup>Original starting point</Popup></CircleMarker>}{journeyDestination && <CircleMarker center={[Number(journeyDestination.lat), Number(journeyDestination.lon)]} radius={8} pathOptions={{ color: "red", fillOpacity: 1 }}><Popup>Fixed hospital destination</Popup></CircleMarker>}{vehiclePosition && journeyStatus !== "idle" && <Marker position={vehiclePosition} icon={ambulanceIcon} zIndexOffset={1000}><Popup><strong>Ambulance</strong><br />Status: {journeyStatus}<br />Progress on current route: {progress}%</Popup></Marker>}{incidentLocation && <CircleMarker center={incidentLocation} radius={10} pathOptions={{ color: "#7c3aed", fillColor: "#a78bfa", fillOpacity: 0.9 }}><Popup>Selected incident location</Popup></CircleMarker>}{incidents.map(incident => <CircleMarker key={incident.id} center={[incident.latitude, incident.longitude]} radius={9} pathOptions={{ color: incident.type === "congestion" ? "orange" : incident.type === "accident" ? "red" : "#222", fillOpacity: 0.85 }}><Popup><strong>{incident.type.toUpperCase()}</strong><br />Severity: {incident.severity}</Popup></CircleMarker>)}</MapContainer>
-        </section>
+<aside className="control-panel incident-panel">
+  <h2>Incident Controls</h2>
+  <div className="incident-panel-layout">
+    <section className="incident-report">
+      <h3>Incident Report</h3>
+      <p>Choose a map location and edit the report. It will be saved only when you press Add Incident.</p>
+      <button type="button" onClick={() => setPickingIncident(previous => !previous)}>
+        {pickingIncident ? "Stop Picking Location" : "Pick Incident Location"}
+      </button>
+      <p className="map-instruction">
+        {pickingIncident
+          ? "Click the map as many times as needed to adjust the location. Add Incident will save the report."
+          : "Pick a location, edit the details, then add the incident."}
+      </p>
 
-        <aside className="control-panel incident-panel"><h2>Incident Controls</h2><p>Select a point on the map, then configure the incident here.</p><form onSubmit={handleAddIncident}><div className="selected-incident-location"><strong>Selected map location</strong><span>{incidentLocation ? `${incidentLocation[0].toFixed(5)}, ${incidentLocation[1].toFixed(5)}` : "Not selected â€” click the map"}</span></div><label>Incident Type</label><select value={incidentType} onChange={e => setIncidentType(e.target.value)}><option value="congestion">Traffic Congestion</option><option value="accident">Accident</option><option value="blockage">Road Blockage</option></select><label>Severity</label><select value={severity} onChange={e => setSeverity(e.target.value)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="submit" disabled={incidentLoading || !incidentLocation}>{incidentLoading ? "Adding Incident..." : "Add Incident at Map Location"}</button></form>{notice && <p className="success-message">{notice}</p>}{error && <p className="error-message">{error}</p>}<h3>Active Incidents ({incidents.length})</h3>{incidents.length === 0 ? <p>No simulated incidents currently active.</p> : <div className="incident-list">{incidents.map(incident => <div className="incident-item" key={incident.id}><div><strong>{incident.type.toUpperCase()}</strong><span>{incident.severity} severity</span><small>{incident.latitude.toFixed(5)}, {incident.longitude.toFixed(5)}</small></div><button type="button" className="remove-button" onClick={() => handleRemoveIncident(incident.id)}>Remove</button></div>)}</div>}</aside>
-      </div>
+      <form onSubmit={handleAddIncident}>
+        <div className="selected-incident-location">
+          <strong>Selected map location</strong>
+          <span>{incidentLocation ? `${incidentLocation[0].toFixed(5)}, ${incidentLocation[1].toFixed(5)}` : "No incident location picked yet."}</span>
+        </div>
+
+        <label>Incident Type</label>
+        <select value={incidentType} onChange={e => setIncidentType(e.target.value)}>
+          <option value="congestion">Traffic Congestion</option>
+          <option value="accident">Accident</option>
+          <option value="blockage">Road Blockage</option>
+        </select>
+
+        <label>Severity</label>
+        <select value={severity} onChange={e => setSeverity(e.target.value)}>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+
+        <button type="submit" disabled={incidentLoading || !incidentLocation}>
+          {incidentLoading ? "Adding Incident..." : "Add Incident"}
+        </button>
+      </form>
+
+      {notice && <p className="success-message">{notice}</p>}
+      {error && <p className="error-message">{error}</p>}
+    </section>
+
+    <section className="incident-active">
+      <h3>Active Incidents ({incidents.length})</h3>
+      {incidents.length === 0
+        ? <p>No simulated incidents currently active.</p>
+        : <div className="incident-list">
+            {incidents.map(incident => (
+              <div className="incident-item" key={incident.id}>
+                <div>
+                  <strong>{incident.type.toUpperCase()}</strong>
+                  <span>{incident.severity} severity</span>
+                  <small>{incident.latitude.toFixed(5)}, {incident.longitude.toFixed(5)}</small>
+                </div>
+                <button type="button" className="remove-button" onClick={() => handleRemoveIncident(incident.id)}>Remove</button>
+              </div>
+            ))}
+          </div>}
+    </section>
+  </div>
+</aside>
+      {route && <div className="route-results"><h3>Selected Route Results</h3><div className="selected-algorithm">Selected algorithm: <strong>{route.algorithm.toUpperCase()}</strong></div><div className="result-grid"><div><span>Remaining Distance</span><strong>{route.distance_kilometres.toFixed(2)} km</strong></div><div><span>Estimated Time</span><strong>{route.estimated_travel_time_minutes.toFixed(2)} min</strong></div><div><span>Route Nodes</span><strong>{route.number_of_nodes}</strong></div><div><span>Algorithm</span><strong>{route.algorithm.toUpperCase()}</strong></div></div><p className="road-types">Road types: {route.road_classes.join(", ")}</p>{comparison && <div className="comparison-panel"><h4>Algorithm Travel-Time Comparison</h4><p>A*: <strong>{comparison.astar.estimated_travel_time_minutes.toFixed(2)} min</strong></p><p>Dijkstra: <strong>{comparison.dijkstra.estimated_travel_time_minutes.toFixed(2)} min</strong></p></div>}<p className="estimate-note">Estimated using ML-predicted road times and simulated incidents, not live traffic.</p></div>}
       <footer><p>Academic prototype | OpenStreetMap road data | ML estimates | Simulated traffic</p></footer>
     </main>
   )
 }
 
 export default App
+
+
+
+
+
+
+
+
+
